@@ -199,7 +199,7 @@ namespace f4sr::sr_status
 	// caller's "FrameGen" rows, `titleSuffix` an optional title addition.
 	// `previous` is the caller's dispatch count at its last rebuild, `seconds`
 	// the time since then.
-	inline std::string Panel(const std::string& fps, const std::string& frameGen, double seconds, std::uint64_t& previous,
+	inline std::string Compose(const std::string& fps, const std::string& frameGen, double seconds, std::uint64_t& previous,
 		const char* titleSuffix = "")
 	{
 		const auto n = g.dispatched.load(std::memory_order_relaxed);
@@ -215,6 +215,41 @@ namespace f4sr::sr_status
 		out += frameGen;
 		out += reshade_preui::PanelLine();
 		out += vram_budget::PanelLine();
+		return out;
+	}
+
+	// The last panel text a presenter built, for the Menu Framework page
+	// (mf_page.cpp). The page marks itself as shown every frame it is drawn;
+	// presenters then keep building the text while the panel is off.
+	struct PageText
+	{
+		std::mutex m;
+		std::string text;
+		std::int64_t at{};
+	};
+	inline PageText page;
+	inline std::atomic<std::int64_t> pageShown{};
+	inline void PageShown() { pageShown.store(NowMs(), std::memory_order_relaxed); }
+	inline bool PageWatching()
+	{
+		const auto t = pageShown.load(std::memory_order_relaxed);
+		return t != 0 && NowMs() - t < 1500;
+	}
+	// Text no older than `maxAgeMs`, or "".
+	inline std::string PublishedText(std::int64_t maxAgeMs)
+	{
+		std::lock_guard lock(page.m);
+		return page.at != 0 && NowMs() - page.at <= maxAgeMs ? page.text : std::string();
+	}
+
+	// Compose, and keep the result for the page.
+	inline std::string Panel(const std::string& fps, const std::string& frameGen, double seconds, std::uint64_t& previous,
+		const char* titleSuffix = "")
+	{
+		std::string out = Compose(fps, frameGen, seconds, previous, titleSuffix);
+		std::lock_guard lock(page.m);
+		page.text = out;
+		page.at = NowMs();
 		return out;
 	}
 }

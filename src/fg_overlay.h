@@ -30,6 +30,9 @@ namespace f4sr
 		using Builder = std::function<std::array<std::string, 2>(double seconds)>;
 		void Draw(IDXGISwapChain* chain, int variant, const Builder& build);
 		void DrawTo(ID3D11Texture2D* target, int variant, const Builder& build);
+		// Rebuilds the text on the same once-per-second clock without drawing
+		// (the Menu Framework page shows it while the panel is off).
+		void Tick(const Builder& build);
 		void Reset();
 	private:
 		bool Update(ID3D11Device* device, DXGI_FORMAT format, const std::array<std::string, 2>& text);
@@ -47,5 +50,6 @@ namespace f4sr
 		bool pipelineFailed_{};
 		DXGI_FORMAT format_{ DXGI_FORMAT_UNKNOWN };
 		ULONGLONG lastTick_{};
+		bool stale_{};  // Tick rebuilt the text, the panel textures still show older text
 	};
 }

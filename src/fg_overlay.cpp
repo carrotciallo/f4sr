@@ -102,6 +102,7 @@ float4 ps(V i) : SV_Target
 		device_.Reset();
 		format_ = DXGI_FORMAT_UNKNOWN;
 		lastTick_ = 0;
+		stale_ = false;
 	}
 
 	bool FgOverlay::CreatePipeline(ID3D11Device* device)
@@ -353,6 +354,16 @@ float4 ps(V i) : SV_Target
 		return true;
 	}
 
+	void FgOverlay::Tick(const Builder& build)
+	{
+		const auto now = GetTickCount64();
+		if (lastTick_ != 0 && now - lastTick_ < 1000) return;
+		const double seconds = lastTick_ ? static_cast<double>(now - lastTick_) / 1000.0 : 0.0;
+		lastTick_ = now;
+		build(seconds);
+		stale_ = true;
+	}
+
 	void FgOverlay::Draw(IDXGISwapChain* chain, int variant, const Builder& build)
 	{
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> backbuffer;
@@ -371,9 +382,10 @@ float4 ps(V i) : SV_Target
 			Reset(); device_ = device; format_ = desc.Format;
 		}
 		const auto now = GetTickCount64();
-		if (lastTick_ == 0 || now - lastTick_ >= 1000) {
+		if (stale_ || lastTick_ == 0 || now - lastTick_ >= 1000) {
 			const double seconds = lastTick_ ? static_cast<double>(now - lastTick_) / 1000.0 : 0.0;
 			lastTick_ = now;
+			stale_ = false;
 			if (!Update(device.Get(), desc.Format, build(seconds))) return;
 		}
 		const int index = variant ? 1 : 0;

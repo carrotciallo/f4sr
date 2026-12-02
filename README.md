@@ -12,9 +12,9 @@ F4SR replaces the game's TAA with a modern temporal upscaler and can add generat
 - **ReShade compatible.** Effects can run together with ENB, before upscaling and under the HUD, with the game's depth.
 - **Menu-safe.** Terminals, the Pip-Boy, VATS and other menus render correctly at reduced render resolutions.
 - **Reactive mask.** Particles, fire, glass and water are not smeared by temporal accumulation.
-- **In-game settings** through MCM. Most options apply live.
+- **In-game settings** through MCM or F4SE Menu Framework. Most options apply live.
 
-> Status: **1.1.0-rc.1, the recommended release.** It brings the UI Native pipeline (default), ReShade before upscaling, and the fixes from the 1.1.0 alphas. As a release candidate it becomes 1.1.0 if no new problems turn up. The previous release, 1.0.0-rc.4, stays available under *Old files* on Nexus Mods and as the `v1.0.0-rc.4` release on GitHub. F4SR is developed on Linux; Windows results come from players (see [Tested on](#tested-on)). Bug reports with `f4sr.log` attached are very welcome.
+> Status: **1.1.0-rc.3, the recommended release.** It brings the UI Native pipeline (default), ReShade before upscaling, and the fixes from the 1.1.0 alphas. As a release candidate it becomes 1.1.0 if no new problems turn up. The previous release, 1.0.0-rc.4, stays available under *Old files* on Nexus Mods and as the `v1.0.0-rc.4` release on GitHub. F4SR is developed on Linux; Windows results come from players (see [Tested on](#tested-on)). Bug reports with `f4sr.log` attached are very welcome.
 
 ## Requirements
 
@@ -24,6 +24,7 @@ F4SR replaces the game's TAA with a modern temporal upscaler and can add generat
 | Script extender | [F4SE](https://f4se.silverlock.org/) 0.6.23 |
 | Address Library | [Address Library for F4SE Plugins](https://www.nexusmods.com/fallout4/mods/47327) (the 1.10.163 file) |
 | MCM (optional) | [Mod Configuration Menu](https://www.nexusmods.com/fallout4/mods/21497), for in-game settings |
+| F4SE Menu Framework (optional) | [F4SE Menu Framework](https://www.nexusmods.com/fallout4/mods/105090): F4SR adds its own settings page with a live status view |
 | GPU | Any GPU with D3D12 support. FSR 4.1 is heaviest; on RDNA3 it runs as INT8. FSR 3.1 is lightest. |
 | OS | Windows 10/11, or Linux with Proton |
 | Runtime | [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist), current version; in the game's prefix on Proton if missing |
@@ -32,9 +33,9 @@ F4SR replaces the game's TAA with a modern temporal upscaler and can add generat
 
 1. In MO2, install the ZIP as-is. Its data root already contains `F4SE/` and `MCM/`; Root Builder is not needed. For manual installation, merge those folders into the game's `Data/`.
 2. Start the game through F4SE.
-3. Open **MCM → F4SR**, or edit `Data/F4SE/Plugins/f4sr.ini`.
+3. Open **MCM → F4SR**, the **F4SR** page in F4SE Menu Framework, or edit `Data/F4SE/Plugins/f4sr.ini`.
 
-When upgrading from an earlier release, replace the old F4SR mod (the file layout is the same since rc.2) and keep `Data/MCM/Settings/f4sr.ini`. Coming from 1.0.0-rc.4, the Render Pipeline option starts at UI Native; choose Classic in MCM for the 1.0 behavior. To go back to 1.0.0-rc.4, install it from *Old files*. Releases since RC2 no longer ship loose `fmt.dll` or `spdlog.dll`; remove RC1 copies next to `Fallout4.exe` only if you know no other plugin uses them.
+When upgrading from an earlier release, replace the old F4SR mod (the layout is the same since rc.2; rc.3 adds `F4SE/Plugins/f4sr/Languages/`) and keep `Data/MCM/Settings/f4sr.ini`. Coming from 1.0.0-rc.4, the Render Pipeline option starts at UI Native; choose Classic in MCM for the 1.0 behavior. To go back to 1.0.0-rc.4, install it from *Old files*. Releases since RC2 no longer ship loose `fmt.dll` or `spdlog.dll`; remove RC1 copies next to `Fallout4.exe` only if you know no other plugin uses them.
 
 Disable other upscaler or frame-generation mods for Fallout 4 first. Two plugins hooking the same render path will conflict.
 
@@ -61,6 +62,14 @@ The MCM page covers everything most players need:
 | Log System Info | On by default. Writes a short system summary at the top of `f4sr.log` for bug reports (see [Log file and privacy](#log-file-and-privacy)). Applies at the next start. |
 
 Precedence: values saved by MCM (`Data/MCM/Settings/f4sr.ini`) override `Data/F4SE/Plugins/f4sr.ini`. The plugin ini also holds a few advanced and troubleshooting keys, and each one is documented in the file.
+
+### F4SE Menu Framework page
+
+With [F4SE Menu Framework](https://www.nexusmods.com/fallout4/mods/105090) installed, F4SR adds **F4SR → Settings** to its menu. The page holds the same settings as the MCM page and saves to the same file, so either one can be used. On top it shows the status panel's rows live (pipeline, FPS, upscaler and sizes, frame generation, ReShade, VRAM, errors and pending restarts), even with the in-game status panel off. Options that do not apply are greyed out, and settings that wait for a restart are marked. Hover an option for its help.
+
+The page comes with Simplified Chinese text. It is used when the game language is `cn`; with an English game and a translation mod, choose Chinese in Menu Framework's settings (or set `LanguageOverride = cn` under `[Localization]` in `F4SEMenuFramework.ini`).
+
+F4SR does not need Menu Framework. Without it, nothing changes.
 
 ### Choosing a frame-generation engine
 

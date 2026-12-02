@@ -227,6 +227,256 @@ namespace
 		F4SE::log::info("f4sr: XeFG: {} focus/cursor imports of the swap chain wrapper redirected to the game window (ENB hotkeys and GUI)", patched);
 	}
 
+	// Overlays that draw in the game chain's Present and read input from the
+	// window in its description (ImGui menus such as F4SE Menu Framework)
+	// subclass the hidden window, which never receives input. Once a plugin
+	// has done that, the input the real window receives is passed on to its
+	// procedure (client coordinates scaled to the hidden window, which then
+	// takes the game chain's size, so ImGui's display size matches the back
+	// buffer), and that plugin's focus, cursor, capture and mouse-tracking
+	// imports treat the real window as the hidden one.
+	namespace overlay
+	{
+		HWND g_real{}, g_hidden{};
+		LONG_PTR g_baseProc{};  // the hidden window's own procedure, as GetWindowLongPtrA reports it
+		LONG_PTR g_seenProc{};
+		UINT g_chainW{}, g_chainH{};    // the game chain (main thread)
+		UINT g_sizedW{}, g_sizedH{};    // the hidden window's client size set here
+		bool g_capture{};               // the overlay asked for the capture on the hidden window
+		WNDPROC g_realProc{};           // set when this file subclasses the real window (no Path B subclass)
+		std::vector<HMODULE> g_patched;
+
+		decltype(&GetForegroundWindow) g_getForeground{};
+		decltype(&GetActiveWindow) g_getActive{};
+		decltype(&GetFocus) g_getFocus{};
+		decltype(&ScreenToClient) g_screenToClient{};
+		decltype(&ClientToScreen) g_clientToScreen{};
+		decltype(&TrackMouseEvent) g_trackMouseEvent{};
+		decltype(&SetCapture) g_setCapture{};
+		decltype(&GetCapture) g_getCapture{};
+
+		// Real-window client point <-> hidden-window client point.
+		bool Scale(LONG& x, LONG& y, bool toHidden)
+		{
+			RECT r{};
+			if (!g_sizedW || !g_sizedH || !GetClientRect(g_real, &r) || r.right <= 0 || r.bottom <= 0) return false;
+			if (toHidden) {
+				x = MulDiv(x, static_cast<int>(g_sizedW), r.right);
+				y = MulDiv(y, static_cast<int>(g_sizedH), r.bottom);
+			} else {
+				x = MulDiv(x, r.right, static_cast<int>(g_sizedW));
+				y = MulDiv(y, r.bottom, static_cast<int>(g_sizedH));
+			}
+			return true;
+		}
+
+		HWND Swap(HWND h) { return h && h == g_real ? g_hidden : h; }
+		HWND WINAPI GetForegroundHook() { return Swap(g_getForeground()); }
+		HWND WINAPI GetActiveHook() { return Swap(g_getActive()); }
+		HWND WINAPI GetFocusHook() { return Swap(g_getFocus()); }
+		BOOL WINAPI ScreenToClientHook(HWND hwnd, LPPOINT point)
+		{
+			if (!hwnd || hwnd != g_hidden || !point) return g_screenToClient(hwnd, point);
+			const BOOL ok = g_screenToClient(g_real, point);
+			if (ok) Scale(point->x, point->y, true);
+			return ok;
+		}
+		BOOL WINAPI ClientToScreenHook(HWND hwnd, LPPOINT point)
+		{
+			if (!hwnd || hwnd != g_hidden || !point) return g_clientToScreen(hwnd, point);
+			Scale(point->x, point->y, false);
+			return g_clientToScreen(g_real, point);
+		}
+		BOOL WINAPI TrackMouseEventHook(LPTRACKMOUSEEVENT tme)
+		{
+			if (!tme || tme->hwndTrack != g_hidden) return g_trackMouseEvent(tme);
+			TRACKMOUSEEVENT copy = *tme;
+			copy.hwndTrack = g_real;
+			return g_trackMouseEvent(&copy);
+		}
+		HWND WINAPI SetCaptureHook(HWND hwnd)
+		{
+			if (!hwnd || hwnd != g_hidden) return g_setCapture(hwnd);
+			g_capture = true;
+			return Swap(g_setCapture(g_real));
+		}
+		HWND WINAPI GetCaptureHook()
+		{
+			const HWND h = g_getCapture();
+			if (h != g_real) g_capture = false;
+			return h == g_real && g_capture ? g_hidden : h;
+		}
+
+		// The module's import slot for a USER32 function, or 0 when it does not
+		// import it (REL::GetIATAddr logs a warning for every missing import).
+		std::uintptr_t User32Slot(HMODULE module, const char* function)
+		{
+			auto* base = reinterpret_cast<const std::byte*>(module);
+			const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+			if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+			const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+			if (!dir.VirtualAddress) return 0;
+			for (auto* imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); imp->Name; ++imp) {
+				if (_stricmp(reinterpret_cast<const char*>(base + imp->Name), "USER32.dll") != 0 || !imp->OriginalFirstThunk) continue;
+				const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + imp->OriginalFirstThunk);
+				auto* slots = reinterpret_cast<IMAGE_THUNK_DATA64*>(const_cast<std::byte*>(base) + imp->FirstThunk);
+				for (; names->u1.AddressOfData; ++names, ++slots) {
+					if (IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal)) continue;
+					const auto* byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
+					if (std::strcmp(reinterpret_cast<const char*>(byName->Name), function) == 0)
+						return reinterpret_cast<std::uintptr_t>(&slots->u1.Function);
+				}
+			}
+			return 0;
+		}
+
+		template <class T>
+		void Resolve(T& original, const char* name)
+		{
+			if (!original) original = reinterpret_cast<T>(GetProcAddress(GetModuleHandleW(L"user32.dll"), name));
+		}
+
+		void PatchModule(HMODULE module)
+		{
+			if (std::find(g_patched.begin(), g_patched.end(), module) != g_patched.end()) return;
+			g_patched.push_back(module);
+			Resolve(g_getForeground, "GetForegroundWindow");
+			Resolve(g_getActive, "GetActiveWindow");
+			Resolve(g_getFocus, "GetFocus");
+			Resolve(g_screenToClient, "ScreenToClient");
+			Resolve(g_clientToScreen, "ClientToScreen");
+			Resolve(g_trackMouseEvent, "TrackMouseEvent");
+			Resolve(g_setCapture, "SetCapture");
+			Resolve(g_getCapture, "GetCapture");
+			int patched = 0;
+			auto patch = [&](const char* name, void* hook) {
+				const auto slot = User32Slot(module, name);
+				if (!slot) return;
+				REL::safe_write(slot, reinterpret_cast<std::uintptr_t>(hook));
+				++patched;
+			};
+			patch("GetForegroundWindow", reinterpret_cast<void*>(&GetForegroundHook));
+			patch("GetActiveWindow", reinterpret_cast<void*>(&GetActiveHook));
+			patch("GetFocus", reinterpret_cast<void*>(&GetFocusHook));
+			patch("ScreenToClient", reinterpret_cast<void*>(&ScreenToClientHook));
+			patch("ClientToScreen", reinterpret_cast<void*>(&ClientToScreenHook));
+			patch("TrackMouseEvent", reinterpret_cast<void*>(&TrackMouseEventHook));
+			patch("SetCapture", reinterpret_cast<void*>(&SetCaptureHook));
+			patch("GetCapture", reinterpret_cast<void*>(&GetCaptureHook));
+			F4SE::log::info("f4sr: overlay input: {} imports of {} redirected to the game window",
+				patched, swapchain::FileName(swapchain::ModulePath(module)));
+		}
+
+		// A new procedure on the hidden window: find the plugin it belongs to.
+		void Adopt(LONG_PTR proc)
+		{
+			g_seenProc = proc;
+			const HMODULE self = swapchain::ModuleOf(reinterpret_cast<const void*>(&Adopt));
+			const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+			for (const LONG_PTR candidate : { proc, GetWindowLongPtrW(g_hidden, GWLP_WNDPROC) }) {
+				const HMODULE module = swapchain::ModuleOf(reinterpret_cast<const void*>(candidate));
+				if (!module || module == self || module == user32) continue;
+				F4SE::log::info("f4sr: overlay input: {} subclassed the hidden swap chain window; input of the game window is passed on to it",
+					swapchain::FileName(swapchain::ModulePath(module)));
+				PatchModule(module);
+				return;
+			}
+			F4SE::log::info("f4sr: overlay input: the hidden swap chain window was subclassed (owner not found); input of the game window is passed on to it");
+		}
+
+		// The hidden window takes the game chain's size once an overlay uses it.
+		void SyncSize()
+		{
+			if (!g_chainW || !g_chainH || (g_sizedW == g_chainW && g_sizedH == g_chainH)) return;
+			if (!SetWindowPos(g_hidden, nullptr, 0, 0, static_cast<int>(g_chainW), static_cast<int>(g_chainH),
+					SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW))
+				return;
+			g_sizedW = g_chainW;
+			g_sizedH = g_chainH;
+			static int lines = 0;
+			if (lines++ < 8)
+				F4SE::log::info("f4sr: overlay input: hidden swap chain window sized to {}x{}", g_sizedW, g_sizedH);
+		}
+
+		bool ClientMouse(UINT msg)
+		{
+			switch (msg) {
+			case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+			case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
+			case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
+			case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK:
+				return true;
+			default: return false;
+			}
+		}
+
+		bool g_reachedBase{};  // the forwarded message was passed down to HiddenProc
+
+		// Called from the real window's procedure with the message as Windows
+		// sent it. Returns true when the overlay kept the message (it did not
+		// pass it down): the game's procedure then does not get it either, as
+		// on a window the overlay subclassed directly.
+		bool Forward(UINT msg, WPARAM wp, LPARAM lp)
+		{
+			if (!g_hidden) return false;
+			const bool input = ClientMouse(msg) || msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL || msg == WM_MOUSELEAVE || msg == WM_INPUT ||
+				(msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_INPUTLANGCHANGE;
+			if (!input) return false;
+			const LONG_PTR proc = GetWindowLongPtrA(g_hidden, GWLP_WNDPROC);
+			if (!proc || proc == g_baseProc) return false;
+			if (proc != g_seenProc) Adopt(proc);
+			SyncSize();
+			if (ClientMouse(msg)) {
+				LONG x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
+				if (Scale(x, y, true)) lp = MAKELPARAM(x, y);
+			}
+			g_reachedBase = false;
+			CallWindowProcA(reinterpret_cast<WNDPROC>(proc), g_hidden, msg, wp, lp);
+			// Focus changes always reach the game.
+			return !g_reachedBase && msg != WM_SETFOCUS && msg != WM_KILLFOCUS && msg != WM_INPUTLANGCHANGE;
+		}
+
+		// The hidden window's class procedure. Input that reaches it (forwarded
+		// messages an overlay passed down) is dropped here and handled by the
+		// game's procedure, so a forwarded key never becomes a system command
+		// (Alt+F4 would close the window) and raw input is released only once.
+		LRESULT CALLBACK HiddenProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+		{
+			g_reachedBase = true;
+			if ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_MOUSELEAVE ||
+				msg == WM_INPUT || msg == WM_SYSCOMMAND || msg == WM_CLOSE)
+				return 0;
+			return DefWindowProcW(hwnd, msg, wp, lp);
+		}
+
+		LRESULT CALLBACK RealProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+		{
+			if (Forward(msg, wp, lp)) return 0;
+			return CallWindowProcA(g_realProc, hwnd, msg, wp, lp);
+		}
+
+		// subclassReal: the real window has no procedure of this file yet (the
+		// Path B one forwards on its own).
+		void Init(HWND real, HWND hidden, UINT chainW, UINT chainH, bool subclassReal)
+		{
+			g_real = real;
+			g_hidden = hidden;
+			g_chainW = chainW;
+			g_chainH = chainH;
+			g_baseProc = GetWindowLongPtrA(hidden, GWLP_WNDPROC);
+			if (subclassReal && !g_realProc)
+				g_realProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrA(real, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&RealProc)));
+		}
+
+		void SetChainSize(UINT w, UINT h)
+		{
+			g_chainW = w;
+			g_chainH = h;
+			if (g_seenProc) SyncSize();
+		}
+	}
+
 	using swapchain::ModulePath;
 	using swapchain::Readable;
 
@@ -702,6 +952,7 @@ namespace
 	WNDPROC g_gameWndProc{};
 	LRESULT CALLBACK GameWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	{
+		if (overlay::Forward(msg, wp, lp)) return 0;
 		if (g_displayWidth && g_displayHeight && !g_pathBOff.load(std::memory_order_relaxed)) {
 			const auto size = CurrentRenderSize();
 			const UINT rw = size.width ? size.width : static_cast<UINT>(std::lround(g_displayWidth * RenderRatio(GetSettings().qualityMode))) & ~1u;
@@ -847,7 +1098,7 @@ namespace
 	HWND CreateHiddenWindow(UINT width, UINT height)
 	{
 		WNDCLASSEXW wc{ sizeof(wc) };
-		wc.lpfnWndProc = DefWindowProcW;
+		wc.lpfnWndProc = overlay::HiddenProc;
 		wc.hInstance = GetModuleHandleW(nullptr);
 		wc.lpszClassName = L"f4srXeFGHiddenSwapChain";
 		RegisterClassExW(&wc);
@@ -1776,7 +2027,8 @@ namespace
 		// panel is part of the real frame (it is not in the HUD-less copy, so
 		// XeSS-FG treats it like UI).
 		std::uint64_t overlaySr{};
-		void DrawOverlay(IDXGISwapChain* chain, const char* block, ID3D11Texture2D* target = nullptr)
+		// `textOnly`: rebuild the text for the Menu Framework page without drawing.
+		void DrawOverlay(IDXGISwapChain* chain, const char* block, ID3D11Texture2D* target = nullptr, bool textOnly = false)
 		{
 			overlayOff = block ? block : "-";
 			auto builder = [this](double seconds) {
@@ -1813,7 +2065,8 @@ namespace
 				const std::string text = sr_status::Panel(fps, fg, seconds, overlaySr);
 				return std::array<std::string, 2>{ text, text };
 			};
-			if (target) overlay.DrawTo(target, 0, builder);
+			if (textOnly) overlay.Tick(builder);
+			else if (target) overlay.DrawTo(target, 0, builder);
 			else overlay.Draw(chain, 0, builder);
 		}
 
@@ -1934,6 +2187,7 @@ namespace
 				const bool fromCanvas = scaling && composed;
 				const bool panel = GetSettings().frameGenOverlay || sr_status::PanelForced();
 				if (panel && !fromCanvas) DrawOverlay(chain, block);
+				else if (!panel && sr_status::PageWatching()) DrawOverlay(chain, block, nullptr, true);
 				if (fromCanvas) {
 					if (!CompositeWrapperPresent(source.Get())) ctx11->CopyResource(back.tex11.Get(), composed.Get());
 					if (panel) DrawOverlay(chain, block, back.tex11.Get());
@@ -2153,6 +2407,7 @@ namespace
 		const bool changed = RenderSize{ p.width, p.height } != size;
 		p.width = size.width;
 		p.height = size.height;
+		overlay::SetChainSize(size.width, size.height);
 		window.windowWidth = static_cast<int>(size.width);
 		window.windowHeight = static_cast<int>(size.height);
 		if (changed) ResizeMenuCursor(size);
@@ -2492,6 +2747,7 @@ namespace
 			}
 		}
 		if (!testFail && SUCCEEDED(hr) && *chain && *device && g_presenter.Attach(*device, *chain, desc->OutputWindow, hidden, w, h, ow, oh, desc->BufferDesc.Format)) {
+			overlay::Init(desc->OutputWindow, hidden, w, h, !(g_gameWndProc && g_gameWindow == desc->OutputWindow));
 			if (g_origGetClientRect && g_displayWidth) {
 				g_virtualWindow = desc->OutputWindow;
 				F4SE::log::info("f4sr: ENB before upscaling: virtual display {}x{} on window {:p} (real {}x{})", g_gameWidth, g_gameHeight,

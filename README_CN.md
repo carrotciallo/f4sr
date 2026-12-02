@@ -12,9 +12,9 @@ F4SR 用现代时域超分替换游戏自带的 TAA，并可在此之上叠加�
 - **兼容 ReShade。** 效果可以和 ENB 一起在超分之前、HUD 之下运行，并能拿到游戏深度。
 - **菜单安全。** 终端、哔哔小子、VATS 等菜单在降低渲染分辨率时也能正确显示。
 - **反应遮罩（Reactive mask）。** 粒子、火焰、玻璃和水面不会被时域累积涂抹。
-- **游戏内设置** 通过 MCM 调整，多数选项即时生效。
+- **游戏内设置** 通过 MCM 或 F4SE Menu Framework 调整，多数选项即时生效。
 
-> 状态：**1.1.0-rc.1，推荐版本。** 包含 UI Native 管线（默认）、ReShade 超分前渲染，以及 1.1.0 各 alpha 版的修复。作为候选发布版，如果没有发现新问题，它就会成为 1.1.0。上一版 1.0.0-rc.4 仍可在 Nexus Mods 的 *Old files* 和 GitHub 的 `v1.0.0-rc.4` 发布中下载。F4SR 在 Linux 上开发，Windows 上的结果来自玩家反馈（见[测试环境](#测试环境)）。欢迎附带 `f4sr.log` 提交 bug 报告。
+> 状态：**1.1.0-rc.3，推荐版本。** 包含 UI Native 管线（默认）、ReShade 超分前渲染，以及 1.1.0 各 alpha 版的修复。作为候选发布版，如果没有发现新问题，它就会成为 1.1.0。上一版 1.0.0-rc.4 仍可在 Nexus Mods 的 *Old files* 和 GitHub 的 `v1.0.0-rc.4` 发布中下载。F4SR 在 Linux 上开发，Windows 上的结果来自玩家反馈（见[测试环境](#测试环境)）。欢迎附带 `f4sr.log` 提交 bug 报告。
 
 ## 环境要求
 
@@ -24,6 +24,7 @@ F4SR 用现代时域超分替换游戏自带的 TAA，并可在此之上叠加�
 | 脚本扩展 | [F4SE](https://f4se.silverlock.org/) 0.6.23 |
 | 地址库 | [Address Library for F4SE Plugins](https://www.nexusmods.com/fallout4/mods/47327)（1.10.163 对应文件） |
 | MCM（可选） | [Mod Configuration Menu](https://www.nexusmods.com/fallout4/mods/21497)，用于游戏内设置 |
+| F4SE Menu Framework（可选） | [F4SE Menu Framework](https://www.nexusmods.com/fallout4/mods/105090)：F4SR 会在其中添加自己的设置页面，并实时显示状态 |
 | GPU | 任何支持 D3D12 的 GPU。FSR 4.1 负载最高，在 RDNA3 上以 INT8 方式运行；FSR 3.1 最轻。 |
 | 系统 | Windows 10/11，或 Linux + Proton |
 | 运行库 | 最新的 [Microsoft Visual C++ v14 Redistributable（x64）](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)；若 Proton 环境缺少运行库，装入游戏自己的 prefix |
@@ -32,9 +33,9 @@ F4SR 用现代时域超分替换游戏自带的 TAA，并可在此之上叠加�
 
 1. 在 MO2 中直接安装 ZIP。包根已包含 `F4SE/` 和 `MCM/`，无需 Root Builder。手动安装时，把这两个文件夹合并到游戏的 `Data/`。
 2. 通过 F4SE 启动游戏。
-3. 打开 **MCM → F4SR**，或编辑 `Data/F4SE/Plugins/f4sr.ini`。
+3. 打开 **MCM → F4SR**、F4SE Menu Framework 里的 **F4SR** 页面，或编辑 `Data/F4SE/Plugins/f4sr.ini`。
 
-从旧版本升级时，替换旧 F4SR 模组（自 rc.2 起文件结构未变），保留 `Data/MCM/Settings/f4sr.ini`。从 1.0.0-rc.4 升级时，“渲染管线”选项默认为 UI Native；想保持 1.0 的行为，在 MCM 里选 Classic。想退回 1.0.0-rc.4，从 *Old files* 安装即可。RC2 起不再附带散装 `fmt.dll` 或 `spdlog.dll`；仅当确认 `Fallout4.exe` 旁的文件来自 RC1、且没有其他插件使用时，再清理它们。
+从旧版本升级时，替换旧 F4SR 模组（自 rc.2 起文件结构未变；rc.3 新增 `F4SE/Plugins/f4sr/Languages/`），保留 `Data/MCM/Settings/f4sr.ini`。从 1.0.0-rc.4 升级时，“渲染管线”选项默认为 UI Native；想保持 1.0 的行为，在 MCM 里选 Classic。想退回 1.0.0-rc.4，从 *Old files* 安装即可。RC2 起不再附带散装 `fmt.dll` 或 `spdlog.dll`；仅当确认 `Fallout4.exe` 旁的文件来自 RC1、且没有其他插件使用时，再清理它们。
 
 先禁用其他《辐射 4》超分或帧生成模组。两个插件挂同一条渲染路径会冲突。
 
@@ -61,6 +62,14 @@ MCM 页面覆盖了大多数玩家需要的选项：
 | 记录系统信息（Log System Info） | 默认开启。在 `f4sr.log` 开头写一段简短的系统概况，方便反馈问题（见[日志文件与隐私](#日志文件与隐私)）。下次启动生效。 |
 
 优先级：MCM 保存的值（`Data/MCM/Settings/f4sr.ini`）覆盖 `Data/F4SE/Plugins/f4sr.ini`。插件 ini 里还有少数高级与排障选项，每项都在文件内有说明。
+
+### F4SE Menu Framework 页面
+
+安装了 [F4SE Menu Framework](https://www.nexusmods.com/fallout4/mods/105090) 时，F4SR 会在它的菜单里添加 **F4SR → Settings**。这个页面的选项与 MCM 页面相同，保存到同一个文件，两边用哪个都可以。页面顶部实时显示状态面板的内容（渲染管线、FPS、超分引擎与尺寸、帧生成、ReShade、显存、错误和待重启项），游戏内状态面板关闭时也照常显示。不适用的选项会变灰，需要重启才生效的设置会单独标出。鼠标悬停在选项上可查看说明。
+
+页面自带简体中文。游戏语言为 `cn` 时自动使用；如果是英文游戏加汉化补丁，请在 Menu Framework 的设置里选择中文（或在 `F4SEMenuFramework.ini` 的 `[Localization]` 下写 `LanguageOverride = cn`）。
+
+F4SR 不依赖 Menu Framework，不装它时一切照旧。
 
 ### 如何选帧生成引擎
 

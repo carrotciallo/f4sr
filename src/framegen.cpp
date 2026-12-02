@@ -711,12 +711,18 @@ namespace f4sr
 	// Status panel on this chain (FSR-FG; XeSS-FG draws its own).
 	void FrameGen::DrawOverlay(IDXGISwapChain* chain, std::uint32_t flags, bool generated)
 	{
-		if (!(GetSettings().frameGenOverlay || sr_status::PanelForced()) || (flags & ~DXGI_PRESENT_ALLOW_TEARING) != 0) return;
+		// Off: the text is still built while the Menu Framework page shows it.
+		const bool visible = GetSettings().frameGenOverlay || sr_status::PanelForced();
+		if ((!visible && !sr_status::PageWatching()) || (flags & ~DXGI_PRESENT_ALLOW_TEARING) != 0) return;
 		// While XeSS-FG is attached its presenter draws its own panel on this chain.
 		if (xefg::Attached()) return;
+		auto draw = [&](int variant, const FgOverlay::Builder& build) {
+			if (visible) overlay_.Draw(chain, variant, build);
+			else overlay_.Tick(build);
+		};
 		if (GetSettings().frameGenEngine != 0) {
 			// XeSS-FG selected but not running: say so instead of showing FSR-FG counters.
-			overlay_.Draw(chain, 0, [](double seconds) {
+			draw(0, [](double seconds) {
 				static std::uint64_t srPrevious{};
 				std::string fg;
 				if (!GetSettings().enableFrameGeneration)
@@ -733,7 +739,7 @@ namespace f4sr
 		}
 		overlaySample_.real = realPresents_;
 		overlaySample_.generated = generatedPresents_;
-		overlay_.Draw(chain, generated ? 1 : 0, [&](double seconds) {
+		draw(generated ? 1 : 0, [&](double seconds) {
 			const auto& now = overlaySample_;
 			const auto& old = overlayPrevious_;
 			auto rate = [&](std::uint64_t n, std::uint64_t o) {

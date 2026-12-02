@@ -90,6 +90,11 @@ namespace f4sr
 	void UpdateRestartPending();
 	// The MCM file's last-write time (0 when missing).
 	std::uint64_t McmSettingsWriteTime();
+	// What the MCM settings file asks for now, including the startup-only
+	// values (pipeline, frame-generation engine, async present). No logging.
+	Settings RequestedSettings();
+	// This session's settings as loaded at startup.
+	const Settings& StartupSettings();
 	// Writes one value into the MCM settings file ([Main]).
 	void WriteMcmValue(const char* key, const char* value);
 	// One integer from Data\F4SE\Plugins\f4sr.ini [f4sr], read now.

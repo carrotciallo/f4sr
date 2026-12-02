@@ -4,6 +4,7 @@
 #include "environment_log.h"
 #include "log_redact.h"
 #include "menu_effects.h"
+#include "mf_page.h"
 #include "reshade_preui.h"
 #include <algorithm>
 #include "F4SE/F4SE.h"
@@ -256,6 +257,16 @@ namespace f4sr
 		return s;
 	}
 
+	Settings RequestedSettings()
+	{
+		auto s = GetSettings();
+		ApplyMcmSettings(s, true);
+		s.pipeline = std::clamp(s.pipeline, 0, 1);
+		return s;
+	}
+
+	const Settings& StartupSettings() { return g_startup; }
+
 	void UpdateRestartPending()
 	{
 		const std::string mcmIni = McmIniPath();
@@ -325,6 +336,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
 		if (message && message->type == F4SE::MessagingInterface::kPostPostLoad) {
 			f4sr::xefg::ReclaimSwapChainRedirect();
 			f4sr::InstallTextureProbe();
+			f4sr::mf_page::Register();
 		}
 	})) F4SE::log::error("f4sr: could not register startup texture probe listener");
 	return true;
